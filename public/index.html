@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Мій перший застосунок</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font: 18px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1rem; }
+    form { display: flex; gap: .5rem; }
+    input { flex: 1; min-width: 0; }
+    input, button { font: inherit; padding: .5rem .75rem; }
+    li { margin: .5rem 0; overflow-wrap: anywhere; }
+    time { display: block; font-size: .8rem; opacity: .7; }
+  </style>
+</head>
+<body>
+  <h1>Мій перший застосунок</h1>
+  <p>Відвідувань: <strong id="visits">…</strong></p>
+  <form id="form">
+    <input id="text" maxlength="200" required placeholder="Залиште нотатку" aria-label="Текст нотатки">
+    <button>Додати</button>
+  </form>
+  <p id="error" role="alert"></p>
+  <ul id="notes"></ul>
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    async function api(path, options) {
+      const res = await fetch(path, options);
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error);
+      return body;
+    }
+
+    async function showNotes() {
+      const notes = await api('/api/notes');
+      $('notes').replaceChildren(...notes.map((note) => {
+        const item = document.createElement('li');
+        const time = document.createElement('time');
+        item.textContent = note.text; // textContent не дає чужому тексту стати HTML-кодом
+        time.textContent = new Date(note.createdAt).toLocaleString('uk');
+        item.append(time);
+        return item;
+      }));
+    }
+
+    async function run(action) {
+      $('error').textContent = '';
+      try { await action(); } catch (error) { $('error').textContent = `Помилка: ${error.message}`; }
+    }
+
+    $('form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      run(async () => {
+        await api('/api/notes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: $('text').value }),
+        });
+        $('text').value = '';
+        await showNotes();
+      });
+    });
+
+    run(async () => {
+      $('visits').textContent = (await api('/api/visits', { method: 'POST' })).visits;
+      await showNotes();
+    });
+  </script>
+</body>
+</html>
