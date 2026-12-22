@@ -1,41 +1,21 @@
 import { createServer } from 'node:http';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { openStorage } from './storage.js';
 
 // Налаштування приходять зі змінних середовища: той самий код працює
 // і на вашому комп'ютері, і на хостингу, який сам призначає порт.
 const PORT = Number(process.env.PORT) || 3000;
-const DATA_DIR = process.env.DATA_DIR || './data';
-const DATA_FILE = join(DATA_DIR, 'data.json');
 
 const MAX_BODY_BYTES = 10_000;
 const MAX_NOTE_LENGTH = 200;
-const MAX_NOTES = 100;
 
 const page = await readFile(new URL('./public/index.html', import.meta.url));
 
-async function load() {
-  try {
-    return JSON.parse(await readFile(DATA_FILE, 'utf8'));
-  } catch (error) {
-    if (error.code === 'ENOENT') return { visits: 0, notes: [] }; // перший запуск
-    throw error;
-  }
-}
-
-await mkdir(DATA_DIR, { recursive: true });
-const data = await load();
-
-// Записи йдуть по черзі, а файл замінюється цілком, щоб не лишився напівзаписаним.
-let queue = Promise.resolve();
-function save() {
-  const write = queue.then(async () => {
-    await writeFile(`${DATA_FILE}.tmp`, JSON.stringify(data));
-    await rename(`${DATA_FILE}.tmp`, DATA_FILE);
-  });
-  queue = write.catch(() => {});
-  return write;
-}
+// Є DATABASE_URL: дані в PostgreSQL. Немає: у файлі, як і раніше.
+const storage = await openStorage({
+  databaseUrl: process.env.DATABASE_URL,
+  dataDir: process.env.DATA_DIR || './data',
+});
 
 function sendJson(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -78,22 +58,26 @@ async function handle(req, res) {
 
     // Хостинг регулярно питає цю адресу, щоб знати, чи застосунок живий.
     case 'GET /health':
-      return sendJson(res, 200, { status: 'ok', uptimeSeconds: Math.round(process.uptime()) });
+      try {
+        await storage.check();
+      } catch (error) {
+        console.error(`База недоступна: ${error.message}`);
+        return sendJson(res, 503, { status: 'error', storage: storage.kind });
+      }
+      return sendJson(res, 200, {
+        status: 'ok',
+        storage: storage.kind,
+        uptimeSeconds: Math.round(process.uptime()),
+      });
 
     case 'POST /api/visits':
-      data.visits += 1;
-      await save();
-      return sendJson(res, 200, { visits: data.visits });
+      return sendJson(res, 200, { visits: await storage.addVisit() });
 
     case 'GET /api/notes':
-      return sendJson(res, 200, data.notes);
+      return sendJson(res, 200, await storage.listNotes());
 
-    case 'POST /api/notes': {
-      const note = { text: await readNoteText(req), createdAt: new Date().toISOString() };
-      data.notes = [note, ...data.notes].slice(0, MAX_NOTES);
-      await save();
-      return sendJson(res, 201, note);
-    }
+    case 'POST /api/notes':
+      return sendJson(res, 201, await storage.addNote(await readNoteText(req)));
 
     default:
       return sendJson(res, 404, { error: 'Не знайдено' });
@@ -112,14 +96,14 @@ const server = createServer(async (req, res) => {
 });
 
 // 0.0.0.0 означає «приймати запити ззовні», а не лише з цієї ж машини.
-server.listen(PORT, '0.0.0.0', () => console.log(`Застосунок слухає порт ${PORT}`));
+server.listen(PORT, '0.0.0.0', () => console.log(`Застосунок слухає порт ${PORT}, сховище: ${storage.kind}`));
 
 // Хостинг надсилає SIGTERM перед зупинкою: дописуємо дані й виходимо спокійно.
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, () => {
     console.log(`Отримано ${signal}, завершую роботу`);
     server.close(async () => {
-      await queue;
+      await storage.close();
       process.exit(0);
     });
     server.closeIdleConnections();
